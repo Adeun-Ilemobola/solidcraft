@@ -216,7 +216,7 @@ pub use joints::drive_preview;
 pub use joints::posed_joints;
 pub use joints::reach_from;
 pub use joints::reach_preview;
-pub use parameters::parameter_completions;
+pub use parameters::{completion_catalog, completion_rank, completion_word, parameter_completions};
 pub use parts::part_length_label;
 pub use shaft_spline::SplineArc;
 pub use shaft_spline::SplineCircle;
