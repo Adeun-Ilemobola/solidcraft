@@ -396,6 +396,20 @@ fn material_review_is_dense_and_cancel_keeps_history() {
 }
 
 #[test]
+fn editor_fits_beside_an_inset_sketch_palette() {
+    let mut h = fixture();
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0));
+    h.app.viewport.rect = Some(viewport);
+    let palette = egui::Rect::from_min_size(egui::pos2(431.0, 165.0), egui::vec2(250.0, 453.0));
+    h.app.viewport.palette_rect = Some(palette);
+    let available = crate::shell::editor_space(&h.app, viewport);
+    assert!(available.right() < palette.left());
+    assert!(available.width() >= crate::frame::DIALOG_MIN_W);
+    h.app.viewport.palette_rect = Some(palette.translate(egui::vec2(-400.0, 0.0)));
+    assert_eq!(crate::shell::editor_space(&h.app, viewport), viewport);
+}
+
+#[test]
 fn wide_managers_leave_the_active_sketch_palette_visible() {
     for command in ["parameters.change", "config.table", "material.properties.validate"] {
         for width in [1000, 1600] {

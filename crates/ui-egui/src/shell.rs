@@ -248,11 +248,12 @@ pub(crate) fn tool_drag_rect(app: &SolveApp, placement: Rect) -> Rect {
 pub(crate) fn editor_space(app: &SolveApp, mut viewport: Rect) -> Rect {
     if let Some(palette) = app.viewport.palette_rect
         && palette.intersects(viewport)
-        && palette.center().x >= viewport.center().x
     {
         let gap = Container::for_layout(app.ui.layout, Surface::Feature).gap();
         let right = palette.left() - gap;
-        if right > viewport.center().x {
+        // A side panel can push Sketch Options across the midpoint. Use the same
+        // minimum and drag bounds as the editors when deciding whether they fit.
+        if right > viewport.left() && right - tool_drag_rect(app, viewport).left() >= crate::frame::DIALOG_MIN_W {
             viewport.max.x = viewport.right().min(right);
         }
     }

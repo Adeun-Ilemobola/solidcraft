@@ -33,14 +33,37 @@ The row menu moves numeric and text parameters between groups or removes an
 assignment. Expressions refer to parameters by name across groups.
 
 Click a heading to collapse or expand it. Right-click a custom group's heading
-to rename or delete it. Deleting a group returns its members to **Default
-Parameters**. Groups, including empty ones, are saved with the design.
+to create a subgroup, move the group, rename it or delete it. Move child
+groups first. Deleting an ordinary group returns its members to **Default
+Parameters**. Empty groups are saved with the design.
 
 Star a parameter to see it in **Favorites** as well as its group. Both tabs
 edit the same value. Removing the star leaves the parameter in its group.
 **Favorites** also offers **Key parameters · fields and sliders**.
 In **Dimensions**, name a model dimension to show it under **Named dimensions**
 in **Groups**. It keeps its link to the model.
+
+## Use a group name in expressions
+
+Choose **New Parameter Group**, enter `servo` and select **Use group name in
+expressions**. Add `width` and `clearance` inside it. Type `servo.` in a value
+box to see its contents. Use arrows and Enter or Tab to choose a name, or
+click a suggestion. Escape dismisses the list. Try
+`servo.width + 2 * servo.clearance`. A subgroup inherits this setting, so
+`servo.mounting.width` and `servo.width` can have different values.
+
+Names are case-sensitive. Use letters, digits and underscores, starting with
+a letter or underscore. Reserve unit, function and constant names, and keep
+`.x` and `.y` for sketch coordinates. A full parameter name fits in 64 UTF-8
+bytes with up to eight groups. Existing groups keep ordinary names such as
+`servo_width`. To convert a parameter, rename it to its full name in an
+existing namespace or choose that name from the row menu. Moving or renaming
+a namespace updates references in the design. Move its parameters out before
+deleting it. Update any external scripts separately.
+
+Save the design to keep the hierarchy. Parameter CSV and JSON carry the full
+names. Create the corresponding namespaces before importing into another
+design. Older versions cannot evaluate these names.
 
 ## Naming a value as you type it
 
