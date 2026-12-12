@@ -1,4 +1,4 @@
-//! Presentation of Dimension → Named → Key. All document edits use existing commands.
+//! Favorites, Groups and Dimensions share the same parameter rows. All document edits use existing commands.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,15 +7,15 @@ pub(super) const MEASURES: usize = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum View {
+    Favorites,
     #[default]
-    Named,
+    Groups,
     Dimensions,
 }
 
 #[derive(Default)]
 pub(super) struct State {
     pub view: View,
-    restored: bool,
     pub narrow: bool,
     pub header_width: f32,
     pub ranges: bool,
@@ -37,12 +37,14 @@ pub(super) struct State {
 fn tr(id: &'static str) -> &'static str {
     solidcraft_ui_text::tr_by_id(id)
 }
-fn view_id() -> egui::Id {
-    egui::Id::unique("sc_parameters_view")
-}
-
-pub(super) fn remembered_view(ctx: &egui::Context) -> View {
-    if ctx.data_mut(|m| m.get_persisted::<bool>(view_id())).unwrap_or(false) { View::Dimensions } else { View::Named }
+impl View {
+    fn includes(self, row: &Row) -> bool {
+        match self {
+            Self::Favorites => named(row) && row.favorite,
+            Self::Groups => named(row),
+            Self::Dimensions => !named(row),
+        }
+    }
 }
 
 pub(super) fn named(r: &Row) -> bool {
@@ -78,9 +80,14 @@ pub(super) fn listed(app: &mut SolveApp, d: &mut ParamsDialog) -> Arc<Vec<Row>> 
             d.bands.retain(|key, _| !key.starts_with("user-group:"));
             d.group_name = None;
             d.group_action = None;
+            d.clear_add();
+            d.redesign.compact = None;
         }
         let (mut rows, groups) = read_rows(app, true);
         d.user_groups = groups;
+        if d.new_group.is_some_and(|id| !d.user_groups.iter().any(|group| group.id == id)) {
+            d.clear_add();
+        }
         let graph = app.session.execute("parameters.graph", &json!({})).unwrap_or_default();
         let mut readers = readers(&graph);
         let owners: BTreeMap<_, _> = rows.iter().filter(|r| !r.group.is_empty()).map(|r| (r.name.clone(), r.group.clone())).collect();
@@ -178,40 +185,47 @@ pub(super) fn project_output(mut out: ui_kit::GridOutput, order: &[usize]) -> ui
 
 pub(super) fn toolbar(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row]) {
     // Prune against this revision before a header action can rename the selection.
-    d.redesign.selected.retain(|name| all.iter().any(|r| r.name == *name));
-    if !d.redesign.restored {
-        d.redesign.view = remembered_view(ui.ctx());
-        d.redesign.restored = true;
-    }
+    let view = d.redesign.view;
+    d.redesign.selected.retain(|name| all.iter().any(|r| r.name == *name && view.includes(r)));
     let filter = d.filter.to_ascii_lowercase();
-    let counts = all.iter().filter(|r| r.matches(&filter)).fold([0usize; 2], |mut counts, r| {
-        counts[usize::from(!named(r))] += 1;
-        counts
-    });
-    let mut selected = usize::from(d.redesign.view == View::Dimensions);
-    let changed = header(app, ui, d, all, &counts, &mut selected);
-    if changed && finish_view_edit(app, ui.ctx(), d, all) {
-        d.redesign.view = if selected == 0 { View::Named } else { View::Dimensions };
+    let views = [View::Favorites, View::Groups, View::Dimensions];
+    let mut counts = [0usize; 3];
+    for row in all.iter().filter(|r| r.matches(&filter)) {
+        for (count, page) in counts.iter_mut().zip(views) {
+            *count += usize::from(page.includes(row));
+        }
+    }
+    let mut selected = view as usize;
+    if header(app, ui, d, all, &counts, &mut selected)
+        && let Some(next) = views.get(selected)
+        && finish_view_edit(app, ui.ctx(), d, all)
+    {
+        d.redesign.view = *next;
         d.reset_scroll = true;
         d.redesign.naming = None;
         d.renaming = None;
         d.redesign.selected.clear();
         d.forget_grids(ui.ctx());
     }
-    if d.redesign.view == View::Named {
-        let create = ui_kit::button(ui, tr!("cmd.parameters.group.create"), ui_kit::Button::Normal);
+    if d.redesign.view == View::Groups {
+        let create = ui_kit::icon_label_button(ui, tr!("cmd.parameters.group.create"), "plus", true, false);
         crate::scenario::publish_handle("params:user-group:create", create.rect.center());
         if create.clicked() {
             d.error = None;
             d.group_name = Some(GroupNameDraft { id: None, name: String::new(), focus: true });
         }
     }
-    ui.ctx().data_mut(|m| m.insert_persisted(view_id(), d.redesign.view == View::Dimensions));
-    crate::scenario::publish_count("params:named:count", counts[0] as f64);
-    crate::scenario::publish_count("params:dimensions:count", counts[1] as f64);
+    crate::scenario::publish_count("params:favorites:count", counts[0] as f64);
+    crate::scenario::publish_count("params:groups:count", counts[1] as f64);
+    crate::scenario::publish_count("params:dimensions:count", counts[2] as f64);
+    // Keep the original automation targets for clients that open the former Named view.
+    crate::scenario::publish_count("params:named:count", counts[1] as f64);
+    if let Some(rect) = crate::scenario::rect_of("params:view:groups") {
+        crate::scenario::publish_target("params:view:named", rect);
+    }
     if d.redesign.view == View::Dimensions {
-        ui_kit::text(ui, tr!("parameters.redesign.dimensions_hint"), ui_kit::Text::Hint("dimensions_hint"));
-    } else if !d.redesign.nudge_dismissed {
+        ui_kit::text(ui, tr!("parameters.groups.dimensions_hint"), ui_kit::Text::Hint("dimensions_hint"));
+    } else if d.redesign.view == View::Groups && !d.redesign.nudge_dismissed {
         let candidates: Vec<_> = all.iter().filter(|r| !named(r) && r.reader_features > 1).map(|r| r.name.as_str()).take(2).collect();
         if !candidates.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -229,30 +243,43 @@ pub(super) fn toolbar(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialo
 }
 
 fn header(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row], counts: &[usize], selected: &mut usize) -> bool {
-    let labels = [tr!("parameters.redesign.named"), tr!("parameters.redesign.dimensions")];
+    let labels = [tr!("Favorites"), tr!("parameters.groups.tab"), tr!("parameters.redesign.dimensions")];
+    let pages = ui_kit::PageSwitch::new("parameter_pages", &labels).counts(counts).targets(&[
+        "params:view:favorites",
+        "params:view:groups",
+        "params:view:dimensions",
+    ]);
+    let t = solidcraft_theme::Tokens::get();
+    let narrow = ui.available_width() < t.control_height * 20.0;
+    let actions = [
+        ("parameters.redesign.export_json", "export_tray", "json"),
+        ("parameters.redesign.export_csv", "export_tray", "csv"),
+        ("parameters.redesign.import", "import_tray", ""),
+    ];
+    let search_width = if narrow { t.space_24 * 5.0 + t.space_10 } else { t.space_24 * 8.0 + t.space_8 };
+    let labelled_width: f32 = actions.iter().map(|(label, icon, _)| ui_kit::icon_label_width(ui, tr(label), Some(icon), false)).sum();
+    let gaps = t.space_6 * 6.0 + t.form_close_size;
+    let natural_page_width = pages.width(ui);
+    let header_width = natural_page_width + labelled_width + t.space_24 * 8.0 + t.space_8 + gaps;
+    if d.redesign.header_width != header_width {
+        d.redesign.header_width = header_width;
+        ui.ctx().request_repaint();
+    }
+    let icons_only = narrow || natural_page_width + labelled_width + search_width + gaps > ui.available_width();
+    let actions_width = if icons_only { t.control_height * actions.len() as f32 } else { labelled_width };
+    // Give the tabs their own line before the transfer controls can squeeze out their labels.
+    let stacked = natural_page_width + search_width + actions_width + gaps > ui.available_width();
+    let mut changed = false;
+    let mut pages = Some(pages);
+    if stacked && let Some(switch) = pages.take() {
+        changed = switch.show(ui, selected);
+    }
     ui.horizontal(|ui| {
-        let t = solidcraft_theme::Tokens::get();
         ui.spacing_mut().item_spacing.x = t.space_6;
-        let narrow = ui.available_width() < t.control_height * 20.0;
-        let pages = ui_kit::PageSwitch::new("parameter_pages", &labels).counts(counts).targets(&["params:view:named", "params:view:dimensions"]);
-        let actions = [
-            ("parameters.redesign.export_json", "export_tray", "json"),
-            ("parameters.redesign.export_csv", "export_tray", "csv"),
-            ("parameters.redesign.import", "import_tray", ""),
-        ];
-        let search_width = if narrow { t.space_24 * 5.0 + t.space_10 } else { t.space_24 * 8.0 + t.space_8 };
-        let labelled_width: f32 = actions.iter().map(|(label, icon, _)| ui_kit::icon_label_width(ui, tr(label), Some(icon), false)).sum();
-        let gaps = t.space_6 * 6.0 + t.form_close_size;
-        let natural_page_width = pages.width(ui);
-        let header_width = natural_page_width + labelled_width + t.space_24 * 8.0 + t.space_8 + gaps;
-        if d.redesign.header_width != header_width {
-            d.redesign.header_width = header_width;
-            ui.ctx().request_repaint();
+        if let Some(switch) = pages {
+            changed = ui.allocate_ui(egui::vec2(natural_page_width, t.control_height + t.space_2), |ui| switch.show(ui, selected)).inner;
         }
-        let icons_only = narrow || natural_page_width + labelled_width + search_width + gaps > ui.available_width();
-        let actions_width = if icons_only { t.control_height * actions.len() as f32 } else { labelled_width };
-        let page_width = natural_page_width.min((ui.available_width() - search_width - actions_width - gaps).max(t.space_24 * 3.0));
-        let changed = ui.allocate_ui(egui::vec2(page_width, t.control_height + t.space_2), |ui| pages.show(ui, selected)).inner;
+        let search_width = search_width.min((ui.available_width() - actions_width - gaps).max(t.space_24 * 2.0));
         let more = ui_kit::compact_button(ui, "…", tr!("parameters.redesign.actions"), true, false);
         crate::scenario::publish_target("params:header:actions", more.rect);
         ui_kit::Container::new(ui.ctx(), ui_kit::Surface::Popup).menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
@@ -457,9 +484,12 @@ pub(super) fn renamed(app: &SolveApp, d: &mut ParamsDialog, old: &str, new: &str
     d.redesign.selected.remove(old);
     d.redesign.selected.insert(new.to_owned());
     d.redesign.naming = None;
-    d.redesign.view = View::Named;
+    if d.redesign.view == View::Dimensions {
+        d.redesign.view = View::Groups;
+        d.bands.insert("named-dimensions".into(), true);
+    }
     let old = if is_unnamed_key(old) { tr!("parameters.redesign.unnamed_driven") } else { old };
-    d.redesign.toast = Some((app.session.revision, tr!("parameters.redesign.promoted", old = old, name = new)));
+    d.redesign.toast = Some((app.session.revision, tr!("parameters.groups.renamed", old = old, name = new)));
 }
 
 /// The feature a reader stands for: the feature itself (`Feature:<name>`), or the feature or sketch
@@ -577,6 +607,9 @@ pub(super) fn used_by(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialo
             if let Some(id) = reader_feature(app, reader) {
                 select_features(app, &[id]);
             } else if app.session.doc.param(reader).is_some() {
+                if d.redesign.view == View::Favorites && !app.session.doc.favorites.contains(reader) {
+                    d.redesign.view = View::Groups;
+                }
                 d.filter = reader.clone();
                 d.reset_scroll = true;
             }
@@ -839,7 +872,13 @@ fn selection_order(d: &ParamsDialog) -> Vec<String> {
     let filter = d.filter.to_ascii_lowercase();
     let visible: Vec<_> = all.iter().filter(|r| r.matches(&filter)).collect();
     let mut sections = sections(&visible, d.sort);
-    if d.redesign.view == View::Named {
+    if d.redesign.view == View::Favorites {
+        if !d.bands.get("fav").copied().unwrap_or(true) {
+            return Vec::new();
+        }
+        return sections.favorites.iter().map(|r| r.name.clone()).collect();
+    }
+    if d.redesign.view == View::Groups {
         return named_bands(&sections, &d.user_groups, !filter.is_empty())
             .into_iter()
             .filter(|band| d.bands.get(&band.key).copied().unwrap_or(true))
@@ -930,16 +969,21 @@ fn name_prefix(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, sele
     }
 }
 
-pub(super) fn states(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row], filtered: &[&Row]) {
-    let visible = filtered.iter().any(|r| named(r) == (d.redesign.view == View::Named));
+pub(super) fn states(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row], sections: &Sections<'_>) {
+    let visible = match d.redesign.view {
+        View::Favorites => !sections.favorites.is_empty(),
+        View::Groups => !sections.users.is_empty(),
+        View::Dimensions => !sections.groups.is_empty(),
+    };
     if !visible {
         let key = match (d.redesign.view, d.filter.is_empty()) {
-            (View::Named, true) => "parameters.redesign.empty_named",
+            (View::Favorites, true) => "parameters.redesign.empty_key",
+            (View::Groups, true) => "parameters.redesign.empty_named",
             (View::Dimensions, true) => "parameters.redesign.empty_dimensions",
             _ => "parameters.redesign.no_matches",
         };
         ui_kit::text(ui, tr(key), ui_kit::Text::Hint("empty_parameters"));
-        if d.redesign.view == View::Named && ui_kit::button(ui, tr!("parameters.redesign.browse"), ui_kit::Button::Normal).clicked() {
+        if d.redesign.view == View::Groups && ui_kit::button(ui, tr!("parameters.redesign.browse"), ui_kit::Button::Normal).clicked() {
             d.redesign.view = View::Dimensions;
         }
     }
@@ -968,7 +1012,7 @@ pub(super) fn states(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog
             d.redesign.toast = None;
         }
     }
-    if d.redesign.view == View::Named {
+    if d.redesign.view == View::Favorites {
         let toggle = ui_kit::button(ui, tr!("parameters.redesign.compact"), ui_kit::Button::Normal);
         crate::scenario::publish_target("params:key:toggle", toggle.rect);
         if toggle.clicked() {
@@ -979,14 +1023,14 @@ pub(super) fn states(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog
                 Some(all.iter().filter(|r| named(r) && r.favorite && !r.read_only).map(|r| (r.name.clone(), r.expression.clone())).collect())
             };
         }
-        compact(app, ui, d, all);
+        compact(app, ui, d, all, &sections.favorites);
     }
 }
 
 /// The explicitly permitted compact-window fallback. Uses the same held/live edit path.
-fn compact(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row]) {
+fn compact(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row], favorites: &[&Row]) {
     let Some(originals) = d.redesign.compact.take() else { return };
-    for r in all.iter().filter(|r| named(r) && r.favorite) {
+    for &r in favorites {
         ui.push_id(("key_field", &r.name), |ui| {
             let changed = !r.read_only && originals.get(&r.name).is_some_and(|original| d.editing.get(&r.name).unwrap_or(&r.expression) != original);
             let label = if changed { tr!("parameters.redesign.changed_key", name = &r.name) } else { r.name.clone() };
@@ -1006,7 +1050,7 @@ fn compact(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[R
             let completed = complete(ui, &response, &mut expression);
             let mut commit = !completed && (enter_for(ui, response.has_focus() || response.lost_focus()) || response.lost_focus());
             let numeric_text = expression.trim().strip_suffix(&r.unit).unwrap_or(expression.trim()).trim();
-            let mut numeric = numeric_text.parse::<f64>().ok().filter(|v| v.is_finite());
+            let mut numeric = numeric_text.parse::<f64>().ok().filter(|v| !is_text_param(r) && v.is_finite());
             if let Some(value) = numeric.as_mut() {
                 let extent = value.abs().max(1.0) * 2.0;
                 if extent.is_finite() {
@@ -1036,7 +1080,7 @@ fn compact(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[R
     if reset.clicked() {
         let edits: Vec<_> = all
             .iter()
-            .filter(|r| !r.read_only)
+            .filter(|r| View::Favorites.includes(r) && !r.read_only)
             .filter_map(|r| {
                 let original = originals.get(&r.name)?;
                 (d.editing.get(&r.name).unwrap_or(&r.expression) != original).then(|| ui_kit::Edit::Set {

@@ -1,7 +1,6 @@
 //! The Change Parameters dialog and parameter-name autocomplete for expression boxes.
 //!
-//! A window over the engine's `parameters.*` commands: Named contains key parameters once,
-//! followed by other named parameters. Dimensions indexes automatic labels by their owner.
+//! Groups and Favorites present the same named rows. Dimensions indexes automatic labels by owner.
 //! The Name heading sorts each band by name
 //! in natural order (#8563). Expressions validate as you type
 //! (`expr.evaluate`) with a live model preview; Enter or leaving the field applies them.
@@ -74,6 +73,8 @@ pub struct ParamsDialog {
     pub rename_table: String,
     pub new_name: String,
     pub adding: bool,
+    /// A single draft follows its destination, even when another tab is selected.
+    new_group: Option<u64>,
     pub focus_new: bool,
     pub new_unit: usize,
     pub new_expr: String,
@@ -126,6 +127,16 @@ impl ParamsDialog {
         static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let opening = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         ParamsDialog { reset_scroll: true, opening, ..Default::default() }
+    }
+
+    fn clear_add(&mut self) {
+        self.adding = false;
+        self.focus_new = false;
+        self.new_group = None;
+        self.new_name.clear();
+        self.new_expr.clear();
+        self.new_comment.clear();
+        self.new_refused = None;
     }
 
     /// Forget the grids' cursors and open edits, as the window closes.
@@ -565,7 +576,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     .reset_scroll(std::mem::take(&mut d.reset_scroll));
     // Expanded Key controls use the available body height; the shared body scrolls the rest.
     // A manually resized height still takes precedence below.
-    let panel = if d.redesign.compact.is_some() { panel } else { panel.body_rows(16.0) };
+    let panel = if d.redesign.view == redesign::View::Favorites && d.redesign.compact.is_some() { panel } else { panel.body_rows(16.0) };
     // A width or body height the user dragged the card to replaces that default; each axis stays
     // automatic until the user drags it (review of #13422).
     let (chosen_width, chosen_height) = (SIZE.width(ctx), SIZE.height(ctx));
@@ -611,7 +622,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                 let mut sections = sections(&visible, d.sort);
                 redesign::follow_selection(app, &mut d, &mut sections);
                 table(app, ui, &mut d, &sections, name_floor, &all);
-                redesign::states(app, ui, &mut d, &all, &visible);
+                redesign::states(app, ui, &mut d, &all, &sections);
                 ui_kit::ComputeStatus { text: None, busy: false, applying: false }
             },
             |ui| apply_live_checkbox(ui, &mut live_choice, held_status.as_deref()),
@@ -703,7 +714,7 @@ fn sections<'a>(visible: &[&'a Row], sort: ui_kit::Sort) -> Sections<'a> {
     }
     let mut favorites: Vec<_> = visible.iter().copied().filter(|r| r.favorite && redesign::named(r)).collect();
     sort.apply(&mut favorites, by_name);
-    let mut users: Vec<_> = visible.iter().copied().filter(|r| redesign::named(r) && !r.favorite).collect();
+    let mut users: Vec<_> = visible.iter().copied().filter(|r| redesign::named(r)).collect();
     sort.apply(&mut users, by_name);
     // Group once, in listing order, rather than scanning every parameter for each feature on
     // every frame (#2733).
@@ -925,7 +936,8 @@ impl ui_kit::GridSource for ParamGrid<'_> {
     }
 
     fn add_row(&self) -> Option<std::borrow::Cow<'_, str>> {
-        (self.salt == "user").then_some(std::borrow::Cow::Borrowed("Add parameter"))
+        (self.d.redesign.view == redesign::View::Groups && (self.salt == "user" || group_id(self.salt).is_some()))
+            .then_some(std::borrow::Cow::Borrowed(tr!("ui.add_parameter")))
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, row: usize, col: usize) -> Option<egui::Response> {
@@ -940,7 +952,7 @@ impl ui_kit::GridSource for ParamGrid<'_> {
                     let favorite = ui_kit::compact_toggle(ui, star, "Favourite", true, r.favorite);
                     crate::scenario::publish_handle(&format!("param:star:{}", r.name), favorite.rect.center());
                     if favorite.clicked() {
-                        if !redesign::named(r) && !r.favorite {
+                        if !redesign::named(r) {
                             self.d.redesign.start_name(r, true);
                         } else {
                             self.d.error = self.app.run("parameters.favorite", json!({"name": r.name, "favorite": !r.favorite})).err();
@@ -966,10 +978,21 @@ impl ui_kit::GridSource for ParamGrid<'_> {
             EXPRESSION if r.read_only => Some(ui_kit::text(ui, &r.expression, ui_kit::Text::MonoCell)),
             VALUE => {
                 let (shown, error) = self.shown(r);
-                let number = if self.d.redesign.view == redesign::View::Named && !self.d.redesign.narrow && !error && !r.unit.is_empty() {
-                    shown.strip_suffix(&format!(" {}", r.unit)).unwrap_or(&shown)
-                } else {
+                // With no Unit column keep the unit visible by dropping only redundant
+                // fractional zeros. The tooltip still carries the full formatted value.
+                let compact;
+                let number: &str = if error || is_text_param(r) || self.d.redesign.view == redesign::View::Dimensions {
                     &shown
+                } else if self.d.redesign.narrow {
+                    let (value, suffix) = shown.split_at(shown.find(' ').unwrap_or(shown.len()));
+                    if value.contains('.') {
+                        compact = format!("{}{suffix}", value.trim_end_matches('0').trim_end_matches('.'));
+                        &compact
+                    } else {
+                        &shown
+                    }
+                } else {
+                    shown.strip_suffix(&format!(" {}", r.unit)).unwrap_or(&shown)
                 };
                 Some(ui_kit::value_cell_with_tooltip(ui, number, &format!("value:{}", r.name), error, &shown))
             }
@@ -1094,17 +1117,22 @@ struct NamedBand<'a> {
 }
 
 fn named_bands<'a>(sections: &Sections<'a>, groups: &[solidcraft_engine::doc::UserParameterGroup], filtered: bool) -> Vec<NamedBand<'a>> {
-    let mut bands = vec![
-        NamedBand { key: "fav".into(), label: tr!("parameters.redesign.key").to_string(), rows: sections.favorites.clone() },
-        NamedBand { key: "user".into(), label: tr!("parameters.redesign.named").to_string(), rows: Vec::new() },
-    ];
+    let mut bands = vec![NamedBand { key: "user".into(), label: tr!("parameters.groups.default").to_string(), rows: Vec::new() }];
+    let mut dimensions = Vec::new();
     let indices: std::collections::HashMap<_, _> = groups.iter().enumerate().map(|(index, group)| (group.id, index + bands.len())).collect();
     bands.extend(groups.iter().map(|group| NamedBand { key: format!("user-group:{}", group.id), label: group.name.clone(), rows: Vec::new() }));
     for row in sections.users.iter().copied() {
-        let index = row.user_group.and_then(|id| indices.get(&id).copied()).unwrap_or(1);
+        if row.source != "user" {
+            dimensions.push(row);
+            continue;
+        }
+        let index = row.user_group.and_then(|id| indices.get(&id).copied()).unwrap_or(0);
         if let Some(band) = bands.get_mut(index) {
             band.rows.push(row);
         }
+    }
+    if !dimensions.is_empty() {
+        bands.push(NamedBand { key: "named-dimensions".into(), label: tr!("parameters.groups.dimensions").to_string(), rows: dimensions });
     }
     if filtered {
         bands.retain(|band| !band.key.starts_with("user-group:") || !band.rows.is_empty());
@@ -1135,7 +1163,11 @@ fn table(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, sections: 
             }
             true
         });
-        if d.redesign.view == redesign::View::Named {
+        if d.redesign.view == redesign::View::Favorites {
+            table.emphasize_groups();
+            band(app, ui, table, d, ("fav", tr!("parameters.redesign.key"), &sections.favorites), &columns);
+        } else if d.redesign.view == redesign::View::Groups {
+            table.emphasize_groups();
             for section in named_bands(sections, &d.user_groups, !d.filter.is_empty()) {
                 band(app, ui, table, d, (&section.key, &section.label, &section.rows), &columns);
             }
@@ -1199,15 +1231,13 @@ fn band_at(
     crate::scenario::publish_target(&format!("dialog:section:{section}"), response.rect);
     crate::scenario::publish_count(&format!("dialog:table:parameters:group:{salt}:count"), rows.len() as f64);
     let show_rows = *open;
-    if let Some(id) = salt.strip_prefix("user-group:").and_then(|id| id.parse::<u64>().ok()) {
+    let group = group_id(salt);
+    if let Some(id) = group {
         crate::scenario::publish_handle(&format!("params:user-group:{id}"), response.rect.center());
         redesign::group_menu(d, &response, id, label);
     }
     if !show_rows {
         return;
-    }
-    if salt == "fav" && rows.is_empty() {
-        ui_kit::text(ui, tr!("parameters.redesign.empty_key"), ui_kit::Text::Hint("empty_key"));
     }
     // The band has a namespaced key, while the grid keeps its original agent-facing id.
     let salt = salt.strip_prefix("model:").unwrap_or(salt);
@@ -1236,13 +1266,22 @@ fn band_at(
     }
     let mut grid = ParamGrid { app, d, rows, salt, columns, right, live, cols };
     let out = ui_kit::Grid::new(salt).state(state).show_in(ui, table, &mut grid, |ui, table, grid| {
-        if grid.salt == "user" && grid.d.adding {
+        if grid.d.adding && grid.d.new_group == group && ui_kit::GridSource::add_row(grid).is_some() {
             let right = grid.right;
-            ui.push_id("parameter_draft", |ui| add_row(grid.app, ui, table, grid.d, right));
+            ui.push_id(("parameter_draft", group), |ui| add_row(grid.app, ui, table, grid.d, right));
         }
     });
     if out.add_row {
-        d.adding = true;
+        // A partially entered draft must never silently change its destination.
+        if d.adding && d.new_group != group && has_draft(d) {
+            let key = d.new_group.map_or_else(|| "user".to_owned(), |id| format!("user-group:{id}"));
+            d.bands.insert(key, true);
+            d.filter.clear();
+            refuse_add(app, d, tr!("parameters.grid_new_needs").to_owned());
+        } else {
+            d.new_group = group;
+            d.adding = true;
+        }
         d.focus_new = true;
     }
     let out = redesign::project_output(out, cols);
@@ -1398,7 +1437,7 @@ fn apply_grid(app: &mut SolveApp, ctx: &egui::Context, d: &mut ParamsDialog, row
         }
         let unit = if unit_text.trim().is_empty() { Ok(unit) } else { unit_from(&unit_text) };
         let unit = unit.unwrap_or("mm");
-        all.push(("parameters.add", json!({"name": name.trim(), "expression": expression, "unit": unit, "comment": comment})));
+        add_steps(&mut all, group_id(salt), name.trim(), &expression, unit, &comment);
     }
     if all.is_empty() {
         // Held edits only: the message is the check's.
@@ -1605,7 +1644,7 @@ fn commit_pending(app: &mut SolveApp, d: &mut ParamsDialog, rows: &[Row], live: 
         }
         d.renaming = None;
     }
-    if d.adding && (!d.new_name.trim().is_empty() || !d.new_expr.trim().is_empty() || !d.new_comment.trim().is_empty()) {
+    if d.adding && has_draft(d) {
         if d.new_name.trim().is_empty() || d.new_expr.trim().is_empty() {
             refuse_add(app, d, tr!("parameters.grid_new_needs").to_owned());
             return false;
@@ -1615,8 +1654,7 @@ fn commit_pending(app: &mut SolveApp, d: &mut ParamsDialog, rows: &[Row], live: 
             refuse_add(app, d, error);
             return false;
         }
-        let params = json!({"name": d.new_name.trim(), "expression": d.new_expr, "unit": unit, "comment": d.new_comment});
-        match app.run("parameters.add", params) {
+        match add_parameter(app, d, unit) {
             Ok(_) => {
                 d.new_name.clear();
                 d.new_comment.clear();
@@ -1723,6 +1761,28 @@ fn forget_refused_add(app: &SolveApp, d: &mut ParamsDialog) {
     }
 }
 
+fn group_id(salt: &str) -> Option<u64> {
+    salt.strip_prefix("user-group:")?.parse().ok()
+}
+
+fn has_draft(d: &ParamsDialog) -> bool {
+    [&d.new_name, &d.new_expr, &d.new_comment].iter().any(|field| !field.trim().is_empty())
+}
+
+/// Both pasted rows and the regular draft use the same all-or-nothing command batch.
+fn add_steps(steps: &mut Vec<(&'static str, Value)>, group: Option<u64>, name: &str, expression: &str, unit: &str, comment: &str) {
+    steps.push(("parameters.add", json!({"name":name, "expression":expression, "unit":unit, "comment":comment})));
+    if let Some(id) = group {
+        steps.push(("parameters.group.assign", json!({"name":name, "group":id})));
+    }
+}
+
+fn add_parameter(app: &mut SolveApp, d: &ParamsDialog, unit: &str) -> Result<(), String> {
+    let mut steps = Vec::new();
+    add_steps(&mut steps, d.new_group, d.new_name.trim(), &d.new_expr, unit, &d.new_comment);
+    app.run_as_one(&steps)
+}
+
 /// The add row, one cell per column of the user table it ends.
 fn add_row(app: &mut SolveApp, ui: &mut egui::Ui, table: &mut ui_kit::Table<'_>, d: &mut ParamsDialog, right: f32) {
     let name_id = ui.make_persistent_id("pnew_name");
@@ -1799,7 +1859,7 @@ fn add_row(app: &mut SolveApp, ui: &mut egui::Ui, table: &mut ui_kit::Table<'_>,
     crate::scenario::publish_handle("param:new:unit", unit_picker.rect.center());
     let mut draft_rect = response.rect.union(unit_picker.rect);
     // Nor a Comment column: its box follows the unit picker (#26760).
-    if d.redesign.narrow && !order.contains(&COMMENT) && d.redesign.view == redesign::View::Named {
+    if d.redesign.narrow && !order.contains(&COMMENT) && d.redesign.view == redesign::View::Groups {
         let comment =
             ui_kit::row(ui, "Comment", |ui| ui_kit::expandable_cell_editor(ui, comment_id, &mut d.new_comment, "Comment", "param:new:comment"));
         comment_rect = comment.rect;
@@ -1832,10 +1892,7 @@ fn add_row(app: &mut SolveApp, ui: &mut egui::Ui, table: &mut ui_kit::Table<'_>,
         && (clicked_outside || (left && !ui.memory(|m| row_ids.iter().any(|id| m.has_focus(*id))) && !clicked.is_some_and(inside_row)));
     let abandoned = d.new_name.trim().is_empty() && clicked_outside;
     if discard || abandoned {
-        d.adding = false;
-        d.new_name.clear();
-        d.new_comment.clear();
-        d.new_expr.clear();
+        d.clear_add();
     } else if submit || (left_row && valid) {
         if blank {
             // Enter after a name, before an expression is typed: on to the expression box. On an
@@ -1853,13 +1910,13 @@ fn add_row(app: &mut SolveApp, ui: &mut egui::Ui, table: &mut ui_kit::Table<'_>,
             }
             return;
         }
-        let params = json!({"name":d.new_name.trim(),"expression":d.new_expr,"unit":unit,"comment":d.new_comment});
-        match app.run("parameters.add", params) {
+        match add_parameter(app, d, unit) {
             Ok(_) => {
                 d.new_name.clear();
                 d.new_comment.clear();
                 d.new_expr.clear();
                 d.error = None;
+                d.new_refused = None;
                 d.adding = true;
                 d.focus_new = submit;
             }
@@ -2196,7 +2253,7 @@ mod tests {
     #[test]
     fn params_redesign_header_and_footer_match_the_reference_layout() {
         let mut h = redesign_model();
-        let page = crate::scenario::rect_of("params:view:named").unwrap();
+        let page = crate::scenario::rect_of("params:view:groups").unwrap();
         let filter = crate::scenario::rect_of("dialog:Filter").unwrap();
         assert!((filter.width() - 200.0).abs() < 1.0, "{filter:?}");
         assert!((filter.height() - 28.0).abs() < 1.0, "{filter:?}");
@@ -2405,6 +2462,9 @@ mod tests {
             h.app.run("parameters.add", json!({"name":name,"expression":"5 mm"})).unwrap();
             h.app.run("parameters.favorite", json!({"name":name,"favorite":true})).unwrap();
         }
+        h.frames(4);
+        h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Favorites);
         h.app.params.as_mut().unwrap().redesign.compact = Some(Default::default());
         h.frames(6);
         let last = h.app.params.as_ref().unwrap().listed.as_ref().unwrap().1.iter().rfind(|r| r.favorite).unwrap().name.clone();
@@ -2449,7 +2509,7 @@ mod tests {
         assert!(d.error.is_none(), "{:?}", d.error);
         assert_eq!(h.app.session.undo.len(), undo + 1);
         assert!(h.app.session.doc.favorites.contains("overall_length"));
-        assert!(d.redesign.view == redesign::View::Named);
+        assert!(d.redesign.view == redesign::View::Groups);
         assert!(d.redesign.selected.contains("overall_length"));
         h.app.run("edit.undo", json!({})).unwrap();
         assert_eq!(h.app.session.doc.to_json(), before);
@@ -2492,7 +2552,7 @@ mod tests {
         h.run(&json!([{"key":"A","cmd":true},{"text":"overall_width"},{"key":"Enter"}])).unwrap();
         h.frames(3);
         assert!(h.app.params.as_ref().unwrap().banner().is_none());
-        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Named);
+        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Groups);
         assert_eq!(h.app.session.undo.len(), undo + 1);
         assert!(crate::scenario::handle_at("param:overall_width").is_some());
     }
@@ -2540,9 +2600,9 @@ mod tests {
     }
 
     #[test]
-    fn params_redesign_view_switch_is_remembered_across_openings() {
+    fn parameters_open_on_groups_and_switching_tabs_commits_live_edits() {
         let mut h = redesign_model();
-        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Named);
+        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Groups);
         h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
         h.frames(3);
         assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Dimensions);
@@ -2550,9 +2610,8 @@ mod tests {
         h.frames(2);
         h.app.start("parameters.change");
         h.frames(3);
-        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Dimensions);
+        assert!(h.app.params.as_ref().unwrap().redesign.view == redesign::View::Groups);
         h.app.run("parameters.add", json!({"name":"width","expression":"10 mm"})).unwrap();
-        h.step(&json!({"click":{"handle":"params:view:named"}})).unwrap();
         h.frames(3);
         h.run(&json!([{"click":{"handle":"param:width"}},{"key":"A","cmd":true},{"text":"20 mm"}])).unwrap();
         h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
@@ -2570,7 +2629,7 @@ mod tests {
         let visible: Vec<_> = all.iter().collect();
         let shown = sections(&visible, ui_kit::Sort::Listed);
         assert_eq!(shown.favorites.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["width"]);
-        assert_eq!(shown.users.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["hole_radius"]);
+        assert_eq!(shown.users.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["width", "hole_radius"]);
         assert_eq!(shown.groups[0].1.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["d1"]);
     }
 
@@ -3577,6 +3636,10 @@ mod tests {
             h.frames(4);
             // `param:width` is the box in the parameter's own table, `param:favorite:width` the one
             // under Favorites.
+            if row == 1 {
+                h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+                h.frames(3);
+            }
             h.step(&json!({"click": {"handle": if row == 0 { "param:width" } else { "param:favorite:width" }}})).unwrap();
             h.frames(2);
             h.step(&json!({"key": "A", "cmd": true})).unwrap();
@@ -3907,17 +3970,17 @@ mod tests {
         let (fav, users, groups) = shown(ui_kit::Sort::Listed);
         assert_eq!(
             (fav, users),
-            (vec!["d10", "Alpha", "s_d1"], vec!["width", "d2", "d1", "s_d3", "b_len", "b_h", "s_d2"]),
+            (vec!["d10", "Alpha", "s_d1"], vec!["d10", "width", "d2", "Alpha", "d1", "s_d3", "s_d1", "b_len", "b_h", "s_d2"]),
             "unsorted: the listed order"
         );
-        assert!(groups.is_empty(), "renamed model dimensions belong in Named");
+        assert!(groups.is_empty(), "renamed model dimensions belong in Groups");
         let (fav, users, groups) = shown(ui_kit::Sort::Ascending);
         assert_eq!(fav, ["Alpha", "d10", "s_d1"]);
-        assert_eq!(users, ["b_h", "b_len", "d1", "d2", "s_d2", "s_d3", "width"]);
+        assert_eq!(users, ["Alpha", "b_h", "b_len", "d1", "d2", "d10", "s_d1", "s_d2", "s_d3", "width"]);
         assert!(groups.is_empty());
         let (fav, users, groups) = shown(ui_kit::Sort::Descending);
         assert_eq!(fav, ["s_d1", "d10", "Alpha"]);
-        assert_eq!(users, ["width", "s_d3", "s_d2", "d2", "d1", "b_len", "b_h"]);
+        assert_eq!(users, ["width", "s_d3", "s_d2", "s_d1", "d10", "d2", "d1", "b_len", "b_h", "Alpha"]);
         assert!(groups.is_empty());
     }
 
@@ -3975,7 +4038,7 @@ mod tests {
         let group = h.app.params.as_ref().unwrap().listed.as_ref().unwrap().1.iter().find(|r| r.source != "user").unwrap().group.clone();
         let model: Vec<String> =
             h.app.params.as_ref().unwrap().listed.as_ref().unwrap().1.iter().filter(|r| r.group == group).map(|r| r.name.clone()).collect();
-        // Dimensions start collapsed; sorting Named also sorts those groups.
+        // Dimensions start collapsed; sorting Groups also sorts those groups.
         let model_band = format!("dialog:table:parameters:group:model:{group}");
         assert_eq!(order("user", &users), users, "the listed order by default");
         assert!(model.len() > 1, "the box drives several parameters: {model:?}");
@@ -4001,10 +4064,12 @@ mod tests {
         h.frames(2);
         h.app.start("parameters.change");
         h.frames(4);
+        h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
+        h.frames(3);
         h.step(&json!({"click":{"handle":model_band}})).unwrap();
         h.frames(3);
         assert_eq!(h.app.params.as_ref().unwrap().sort, ui_kit::Sort::Ascending);
-        h.step(&json!({"click":{"handle":"params:view:named"}})).unwrap();
+        h.step(&json!({"click":{"handle":"params:view:groups"}})).unwrap();
         h.frames(3);
         h.step(&json!({"click": {"handle": "params:sort:user"}})).unwrap();
         h.frames(3);
@@ -4200,6 +4265,7 @@ mod tests {
         h.app.params = None;
         h.app.start("parameters.change");
         h.frames(5);
+        h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
         h.step(&json!({"click":{"handle":"dialog:table:parameters:group:model:PlaneTop"}})).unwrap();
         h.frames(3);
         let listed = &h.app.params.as_ref().unwrap().listed.as_ref().unwrap().1;
@@ -4557,8 +4623,11 @@ mod tests {
         h.app.run("parameters.add", json!({"name":"Driver_MountHole_to_Cover_Shared_Base_Layout_Angle","expression":"8 deg"})).unwrap();
         h.app.start("parameters.change");
         h.frames(6);
-        let fav = crate::scenario::handle_at("param:favorite:w").unwrap();
         let named = crate::scenario::handle_at("param:Driver_MountHole_to_Cover_Shared_Base_Layout_Angle").unwrap();
+        assert!(crate::scenario::rect_of("dialog:table:user:w").is_some());
+        h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+        h.frames(4);
+        let fav = crate::scenario::handle_at("param:favorite:w").unwrap();
         assert!((fav.x - named.x).abs() < 1.0, "all bands share their expression column");
         assert!(crate::scenario::rect_of("dialog:table:parameters:fav:w").is_some());
         assert!(crate::scenario::rect_of("dialog:table:user:w").is_none(), "key rows appear only once");
@@ -4580,14 +4649,74 @@ mod tests {
         let visible: Vec<_> = rows.iter().collect();
         let sections = sections(&visible, ui_kit::Sort::Listed);
         let bands = named_bands(&sections, &groups, false);
-        assert_eq!(bands.iter().map(|band| band.key.as_str()).collect::<Vec<_>>(), ["fav", "user", "user-group:10", "user-group:11"]);
-        assert_eq!(bands[0].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["tag"]);
-        assert_eq!(bands[1].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["height"]);
-        assert_eq!(bands[2].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["width", "depth"]);
-        assert!(bands[3].rows.is_empty());
-        assert_eq!(named_bands(&sections, &groups, true).len(), 3);
+        assert_eq!(bands.iter().map(|band| band.key.as_str()).collect::<Vec<_>>(), ["user", "user-group:10", "user-group:11"]);
+        assert_eq!(sections.favorites.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["tag"]);
+        assert_eq!(bands[0].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["height"]);
+        assert_eq!(bands[1].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["width", "tag", "depth"]);
+        assert!(bands[2].rows.is_empty());
+        assert_eq!(named_bands(&sections, &groups, true).len(), 2);
         let sorted = super::sections(&visible, ui_kit::Sort::Ascending);
-        assert_eq!(named_bands(&sorted, &groups, false)[2].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["depth", "width"]);
+        assert_eq!(named_bands(&sorted, &groups, false)[1].rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["depth", "tag", "width"]);
+    }
+
+    #[test]
+    fn parameter_group_add_is_atomic_including_undo_and_redo() {
+        let mut h = redesign_model();
+        let group = h.app.run("parameters.group.create", json!({"name":"Mount"})).unwrap()["group"]["id"].as_u64().unwrap();
+        h.frames(5);
+        for (target, name, expr) in [("user".to_string(), "span", "20 mm"), (format!("user-group:{group}"), "depth", "span * 2")] {
+            h.run(&json!([
+                {"click":{"handle":format!("dialog:table:{target}:add")}},
+                {"text":name}, {"key":"Enter"}, {"text":expr}, {"key":"Enter"}
+            ]))
+            .unwrap();
+            h.frames(4);
+            let expected = (name == "depth").then_some(group);
+            assert_eq!(h.app.session.doc.param(name).unwrap().expr, expr);
+            assert_eq!(h.app.session.doc.user_parameter_groups.membership(name), expected);
+            h.app.run("edit.undo", json!({})).unwrap();
+            assert!(h.app.session.doc.param(name).is_none());
+            assert_eq!(h.app.session.doc.user_parameter_groups.membership(name), None);
+            h.app.run("edit.redo", json!({})).unwrap();
+            assert_eq!(h.app.session.doc.param(name).unwrap().expr, expr);
+            assert_eq!(h.app.session.doc.user_parameter_groups.membership(name), expected);
+            h.frames(4);
+        }
+        let mut d = h.app.params.take().unwrap();
+        d.new_name = "span".into();
+        d.new_expr = "1 mm".into();
+        assert!(add_parameter(&mut h.app, &d, "mm").is_err());
+        assert_eq!(h.app.session.doc.user_parameter_groups.membership("span"), None);
+        d.new_name = "orphan".into();
+        d.new_group = Some(u64::MAX);
+        assert!(add_parameter(&mut h.app, &d, "mm").is_err());
+        assert!(h.app.session.doc.param("orphan").is_none());
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert!(h.app.session.doc.param("depth").is_none(), "neither failed batch entered history");
+    }
+
+    #[test]
+    fn grouped_text_draft_and_paste_use_their_destination() {
+        let mut h = redesign_model();
+        let id = h.app.run("parameters.group.create", json!({"name":"Mount"})).unwrap()["group"]["id"].as_u64().unwrap();
+        let mut d = h.app.params.take().unwrap();
+        d.new_group = Some(id);
+        d.adding = true;
+        d.new_name = "tag".into();
+        d.new_expr = "Servo".into();
+        d.new_unit = UNITS.iter().position(|u| *u == "text").unwrap();
+        assert!(commit_pending(&mut h.app, &mut d, &[], true, ui_kit::Action::Ok));
+        assert_eq!(h.app.session.doc.text_param("tag").unwrap().text, "Servo");
+        assert_eq!(h.app.session.doc.user_parameter_groups.membership("tag"), Some(id));
+        let edits = [(NAME, "pitch"), (UNIT, "mm"), (EXPRESSION, "8 mm")]
+            .into_iter()
+            .map(|(col, text)| ui_kit::Edit::Set { row: ui_kit::RowRef::New(0), col, text: text.into() })
+            .collect();
+        apply_grid(&mut h.app, &h.ctx, &mut d, &[], &format!("user-group:{id}"), ui_kit::GridOutput { edits, ..Default::default() });
+        assert_eq!(h.app.session.doc.user_parameter_groups.membership("pitch"), Some(id));
+        h.app.run("edit.undo", json!({})).unwrap();
+        assert!(h.app.session.doc.param("pitch").is_none());
+        assert_eq!(h.app.session.doc.user_parameter_groups.membership("tag"), Some(id));
     }
 
     #[test]
@@ -4617,12 +4746,14 @@ mod tests {
         h.app.run("parameters.add", json!({"name":"w","expression":"1 mm","favorite":true})).unwrap();
         h.app.run("parameters.add", json!({"name":"height","expression":"2 mm"})).unwrap();
         h.frames(4);
+        assert_eq!(crate::scenario::count_of("dialog:table:parameters:group:user:count"), Some(2.0));
+        h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+        h.frames(3);
         assert_eq!(crate::scenario::count_of("dialog:table:parameters:group:fav:count"), Some(1.0));
-        assert_eq!(crate::scenario::count_of("dialog:table:parameters:group:user:count"), Some(1.0));
         h.step(&json!({"click":{"handle":"dialog:table:parameters:group:fav"}})).unwrap();
         h.frames(3);
         assert!(crate::scenario::handle_at("param:favorite:w").is_none());
-        assert!(crate::scenario::handle_at("param:height").is_some());
+        assert!(crate::scenario::handle_at("param:height").is_none());
         h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
         h.frames(3);
         assert_eq!(crate::scenario::count_of("dialog:table:parameters:group:model:Box1:count"), Some(3.0));
@@ -4637,10 +4768,13 @@ mod tests {
         h.frames(3);
         assert!(h.app.params.as_ref().unwrap().bands["model:Box1"]);
         assert!(!h.app.params.as_ref().unwrap().bands["model:Box2"]);
-        h.step(&json!({"click":{"handle":"params:view:named"}})).unwrap();
+        h.step(&json!({"click":{"handle":"params:view:groups"}})).unwrap();
+        h.frames(3);
+        assert!(crate::scenario::handle_at("param:height").is_some());
+        assert!(crate::scenario::handle_at("param:w").is_some());
+        h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
         h.frames(3);
         assert!(crate::scenario::handle_at("param:favorite:w").is_none(), "each band's state survives switching views");
-        assert!(crate::scenario::handle_at("param:height").is_some());
     }
 
     #[test]
@@ -5042,7 +5176,7 @@ mod tests {
         assert!(rows(&mut h.app).iter().any(|r| r.unnamed.is_some()), "undo leaves it unnamed and listed again");
     }
 
-    /// #14426 + #21892: a named driven sketch dimension appears in Named (and moves to Dimensions
+    /// #14426 + #21892: a named driven sketch dimension appears in Groups (and moves to Dimensions
     /// if demoted to `dN`), keeps its Expression and Unit cells read-only under every column
     /// layout, reserves its name against renames/promotions, and renders read-only in Key view.
     #[test]
@@ -5072,10 +5206,10 @@ mod tests {
 
         let visible: Vec<&Row> = all.iter().collect();
         let shown = sections(&visible, ui_kit::Sort::Listed);
-        assert!(shown.users.iter().any(|r| r.name == "diag"), "custom-named driven dimension belongs in Named");
+        assert!(shown.users.iter().any(|r| r.name == "diag"), "custom-named driven dimension belongs in Groups");
 
-        // Column remapping in Named (wide & narrow) and Dimensions keeps Expression and Unit read-only.
-        for (view, narrow) in [(redesign::View::Named, false), (redesign::View::Named, true), (redesign::View::Dimensions, false)] {
+        // Column remapping in Groups (wide & narrow) and Dimensions keeps Expression and Unit read-only.
+        for (view, narrow) in [(redesign::View::Groups, false), (redesign::View::Groups, true), (redesign::View::Dimensions, false)] {
             let mut d = ParamsDialog::new();
             d.redesign.view = view;
             d.redesign.narrow = narrow;
@@ -5122,6 +5256,8 @@ mod tests {
         // Starring a driven dimension puts it in Key parameters and compact mode keeps it read-only.
         h.app.run("parameters.favorite", json!({"name": "diag", "favorite": true})).unwrap();
         h.frames(4);
+        h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+        h.frames(3);
         h.step(&json!({"click": {"handle": "params:key:toggle"}})).unwrap();
         h.frames(3);
         assert!(crate::scenario::rect_of("params:key:diag").is_some(), "compact Key view shows the driven parameter");

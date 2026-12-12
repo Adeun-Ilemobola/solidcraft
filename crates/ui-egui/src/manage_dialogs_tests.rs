@@ -148,7 +148,7 @@ fn chrome(h: &Harness) {
     if h.app.params.is_some() {
         assert!(scenario::rect_of("dialog:hint:manage").is_none(), "Parameters puts apply guidance in the footer");
         assert!(footer.contains_rect(scenario::rect_of("params:apply_live").unwrap()));
-        assert!(scenario::handle_at("params:view:named").is_some());
+        assert!(scenario::handle_at("params:view:groups").is_some());
         assert!(scenario::handle_at("params:view:dimensions").is_some());
     } else {
         assert!(scenario::rect_of("dialog:hint:manage").is_some());
@@ -433,13 +433,13 @@ fn parameter_inventory_remains_reachable_with_regular_draft_rows() {
     h.app.preferences.language = "en".into();
     h.app.start("parameters.change");
     h.frames(4);
-    for handle in ["dialog:Filter", "params:import", "params:export_csv", "params:export_json", "params:view:named", "params:view:dimensions"] {
+    for handle in ["dialog:Filter", "params:import", "params:export_csv", "params:export_json", "params:view:groups", "params:view:dimensions"] {
         assert!(scenario::handle_at(handle).is_some(), "missing inventory control {handle}");
     }
     h.step(&json!({"click":{"handle":"params:view:dimensions"}})).unwrap();
     assert!(scenario::handle_at("param:width").is_none(), "Named inputs stay out of Dimensions");
     assert_eq!(scenario::count_of("params:dimensions:count"), Some(3.0));
-    h.step(&json!({"click":{"handle":"params:view:named"}})).unwrap();
+    h.step(&json!({"click":{"handle":"params:view:groups"}})).unwrap();
     assert!(scenario::handle_at("param:width").is_some());
     h.step(&json!({"click":{"handle":"dialog:table:user:add"}})).unwrap();
     assert_eq!(scenario::rect_of("dialog:table:user:new").unwrap().height(), crate::ui_kit::table_row_height());
@@ -478,6 +478,9 @@ fn parameter_inventory_remains_reachable_with_regular_draft_rows() {
     h.step(&json!({"key":"Enter"})).unwrap();
     assert!(h.app.session.doc.param("span").is_some(), "double-click rename still commits");
     h.step(&json!({"click":{"handle":"param:star:span"}})).unwrap();
+    assert!(scenario::rect_of("dialog:table:user:span").is_some());
+    h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+    h.frames(4);
     assert!(h.widget("Key parameters").is_some());
     assert!(scenario::handle_at("param:favorite:span").is_some());
     assert!(scenario::rect_of("dialog:table:user:span").is_none(), "a Key parameter appears only once");
@@ -769,7 +772,7 @@ fn scroll_card(h: &mut Harness, delta: f32) {
 fn assert_card_top(h: &Harness) {
     assert_eq!(scenario::count_of("dialog:body:scroll_y"), Some(0.0));
     let viewport = scenario::rect_of("dialog:body:viewport").unwrap();
-    let first = if h.app.params.is_some() { "params:view:named" } else { "dialog:hint:manage" };
+    let first = if h.app.params.is_some() { "params:view:groups" } else { "dialog:hint:manage" };
     assert!(viewport.contains_rect(scenario::rect_of(first).unwrap()));
 }
 
@@ -790,7 +793,7 @@ fn parameters_open_at_top_retain_user_scroll_and_reveal_only_requested_drafts() 
         assert_card_top(&h);
         let viewport = scenario::rect_of("dialog:body:viewport").unwrap();
         assert!(viewport.contains_rect(scenario::rect_of("dialog:Filter").unwrap()));
-        assert!(viewport.contains_rect(scenario::rect_of("dialog:table:parameters:group:fav").unwrap()));
+        assert!(viewport.contains_rect(scenario::rect_of("dialog:table:parameters:group:user").unwrap()));
         assert!(!h.app.params.as_ref().unwrap().adding);
         assert!(h.ctx.memory(|m| m.focused().is_none()));
         scroll_card(&mut h, -400.0);

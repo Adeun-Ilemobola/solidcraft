@@ -199,6 +199,7 @@ pub struct Table<'a> {
     selection: Option<SelectionPaint>,
     previous_row: Option<(egui::Rect, bool)>,
     has_groups: bool,
+    prominent_groups: bool,
     group_has_rows: bool,
     cell_selection: Option<CellSelectionState<'a>>,
     cells: Vec<CellRecord>,
@@ -269,6 +270,7 @@ fn table_sized<'a, R>(
                         selection: None,
                         previous_row: None,
                         has_groups: false,
+                        prominent_groups: false,
                         group_has_rows: false,
                         cell_selection: None,
                         cells: Vec::new(),
@@ -722,7 +724,13 @@ impl<'a> Table<'a> {
     }
 
     fn is_empty(&self) -> bool {
-        self.rows == 0 && !self.group_has_rows
+        self.rows == 0 && !self.group_has_rows && !(self.prominent_groups && self.has_groups)
+    }
+
+    /// Give named sections and their add buttons the normal row height and stronger type.
+    /// Empty sections already have a count, so they need no table-wide empty message.
+    pub fn emphasize_groups(&mut self) {
+        self.prominent_groups = true;
     }
 
     /// A section owns no rows: callers omit its rows when closed and supply the actual count.
@@ -732,7 +740,16 @@ impl<'a> Table<'a> {
         self.previous_row = None;
         self.group_has_rows |= count > 0;
         let t = Tokens::get();
-        let group_height = if self.is_compact() { (row_height() - t.space_6).max(t.space_16 + t.space_4) } else { row_height() - t.space_2 };
+        if self.prominent_groups && self.has_groups {
+            ui.add_space(t.space_6);
+        }
+        let group_height = if self.prominent_groups {
+            row_height()
+        } else if self.is_compact() {
+            (row_height() - t.space_6).max(t.space_16 + t.space_4)
+        } else {
+            row_height() - t.space_2
+        };
         let (rect, _) = ui.allocate_exact_size(vec2(self.width(), group_height), egui::Sense::hover());
         let mut response = ui.interact(rect, ui.scope_id().with((&self.id, "group", key)), egui::Sense::click());
         if response.clicked() {
@@ -747,10 +764,15 @@ impl<'a> Table<'a> {
         self.has_groups = true;
 
         let icon = egui::Rect::from_center_size(rect.left_center() + vec2(t.space_12, 0.0), vec2(t.space_12, t.space_12));
-        super::disclosure(ui.painter(), icon.center(), *open, t.form_dim);
-        let mut format = egui::TextFormat::simple(crate::type_face::bold(t.font_small), t.form_dim);
-        format.extra_letter_spacing = t.font_small * t.font_section_tracking;
-        let text = label.to_uppercase();
+        let ink = if self.prominent_groups { t.form_ink } else { t.form_dim };
+        super::disclosure(ui.painter(), icon.center(), *open, ink);
+        let (text, format) = if self.prominent_groups {
+            (label.to_owned(), egui::TextFormat::simple(crate::type_face::semibold(t.font_label), ink))
+        } else {
+            let mut format = egui::TextFormat::simple(crate::type_face::bold(t.font_small), ink);
+            format.extra_letter_spacing = t.font_small * t.font_section_tracking;
+            (label.to_uppercase(), format)
+        };
         let mut job = egui::text::LayoutJob::single_section(text, format);
         let count = count.to_string();
         let count_galley = ui.painter().layout_no_wrap(count, egui::FontId::proportional(t.font_panel), t.form_dim);
@@ -854,7 +876,16 @@ impl<'a> Table<'a> {
         if self.is_empty() && !self.empty_shown {
             self.show_empty(ui);
         }
-        let prompt_height = if self.is_compact() { (row_height() - t.space_6).max(t.font_label + t.space_8) } else { row_height() - t.space_4 };
+        if self.prominent_groups {
+            ui.add_space(t.space_4);
+        }
+        let prompt_height = if self.prominent_groups {
+            row_height()
+        } else if self.is_compact() {
+            (row_height() - t.space_6).max(t.font_label + t.space_8)
+        } else {
+            row_height() - t.space_4
+        };
         let size = vec2(self.width(), prompt_height);
         let (rect, response) = if self.frozen_count() == 0 {
             ui.allocate_exact_size(size, egui::Sense::click())

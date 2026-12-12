@@ -60,8 +60,10 @@ fn grouped_parameters_keep_favorites_and_collapse_through_a_rename() {
     let band = format!("params:user-group:{group}");
     let members = format!("dialog:table:parameters:group:user-group:{group}:count");
     let empty_members = format!("dialog:table:parameters:group:user-group:{empty}:count");
-    assert_eq!(count_of("dialog:table:parameters:group:fav:count"), Some(1.0));
-    assert_eq!(count_of(&members), Some(1.0));
+    assert_eq!(count_of("params:favorites:count"), Some(1.0));
+    assert_eq!(count_of(&members), Some(2.0));
+    assert!(handle_at("param:tag").is_some());
+    assert!(handle_at(&format!("dialog:table:user-group:{empty}:add")).is_some());
     assert_eq!(count_of(&empty_members), Some(0.0));
     assert!(handle_at("param:span").is_some());
 
@@ -80,8 +82,76 @@ fn grouped_parameters_keep_favorites_and_collapse_through_a_rename() {
     assert_eq!(count_of(&members), Some(1.0));
     assert!(handle_at(&format!("params:user-group:{empty}")).is_none());
     h.app.params.as_mut().unwrap().filter.clear();
-    h.app.run("parameters.favorite", json!({"name": "tag", "favorite": false})).unwrap();
     h.frames(3);
-    assert_eq!(count_of("dialog:table:parameters:group:fav:count"), Some(0.0));
+    h.step(&json!({"click":{"handle":"params:view:favorites"}})).unwrap();
+    h.frames(3);
+    assert!(handle_at("param:favorite:tag").is_some());
+    assert!(handle_at("param:span").is_none());
+    h.step(&json!({"click":{"handle":"param:star:tag"}})).unwrap();
+    h.frames(3);
+    assert_eq!(count_of("params:favorites:count"), Some(0.0));
+    h.step(&json!({"click":{"handle":"params:view:groups"}})).unwrap();
+    h.frames(3);
+    assert_eq!(h.app.session.doc.user_parameter_groups.membership("tag"), Some(group));
     assert_eq!(count_of(&members), Some(2.0));
+}
+
+#[test]
+fn both_parameter_views_edit_the_same_group_member() {
+    use solidcraft_ui_egui::scenario::{handle_at, rect_of};
+    let mut h = Harness::new();
+    let group = h.app.run("parameters.group.create", json!({"name":"Mount"})).unwrap()["group"]["id"].as_u64().unwrap();
+    h.app.run("parameters.add", json!({"name":"span","expression":"20 mm","favorite":true})).unwrap();
+    h.app.run("parameters.group.assign", json!({"name":"span","group":group})).unwrap();
+    h.call("ui.start", json!({"command":"parameters.change"}));
+    h.frames(6);
+    assert!(handle_at("params:key:toggle").is_none());
+    for (tab, value) in [("groups", "23 mm"), ("favorites", "30 mm")] {
+        h.run(&json!([
+            {"click":{"handle":format!("params:view:{tab}")}},
+            {"click":{"handle":"param:span"}}, {"key":"A","cmd":true}, {"text":value}, {"key":"Enter"}
+        ]))
+        .unwrap();
+        h.frames(4);
+        assert_eq!(h.app.session.doc.param("span").unwrap().expr, value);
+        assert_eq!(h.app.session.doc.user_parameter_groups.membership("span"), Some(group));
+    }
+    h.step(&json!({"click":{"handle":"params:key:toggle"}})).unwrap();
+    h.frames(4);
+    assert!(rect_of("params:key:slider:span").is_some());
+    assert_eq!(order(&mut h), ["span"]);
+}
+
+#[test]
+fn narrow_parameter_tabs_and_empty_group_controls_fit_the_card() {
+    use solidcraft_ui_egui::scenario::rect_of;
+    for width in [420.0_f32, 520.0, 850.0] {
+        let mut h = Harness::new();
+        h.call("ui.resize", json!({"width":1280,"height":900}));
+        h.ctx.data_mut(|d| d.insert_persisted(egui::Id::unique("sc_params_width"), width));
+        let group = h.app.run("parameters.group.create", json!({"name":"Mounting plate and hole spacing"})).unwrap()["group"]["id"].as_u64().unwrap();
+        h.call("ui.start", json!({"command":"parameters.change"}));
+        h.frames(8);
+        let body = rect_of("dialog:body:viewport").unwrap();
+        let mut previous = egui::Rect::NOTHING;
+        for key in [
+            "params:view:favorites",
+            "params:view:groups",
+            "params:view:dimensions",
+            "params:header:actions",
+            "params:import",
+            "params:export_csv",
+            "params:export_json",
+            "dialog:Filter",
+            "dialog:table:parameters:group:user",
+            "dialog:table:user:add",
+            &format!("dialog:table:parameters:group:user-group:{group}"),
+            &format!("dialog:table:user-group:{group}:add"),
+        ] {
+            let rect = rect_of(key).unwrap_or_else(|| panic!("missing {key}"));
+            assert!(body.expand(1.0).contains_rect(rect), "{width} {key}: {rect:?} clipped by {body:?}");
+            assert!(rect.left() >= previous.right() || rect.top() >= previous.bottom(), "{width} {key}: {rect:?} overlaps {previous:?}");
+            previous = rect;
+        }
+    }
 }

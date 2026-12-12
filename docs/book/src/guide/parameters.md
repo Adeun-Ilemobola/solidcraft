@@ -26,14 +26,21 @@ Add and edit user parameters through the existing **Change Parameters** command.
 
 ## Organize user parameters with groups
 
-In **Named**, choose **New Parameter Group** and enter a group name. Use a
-numeric or text user parameter's row menu to assign it to a group or remove
-its assignment. A favorite appears in **Favorites** and keeps its assignment.
+**Change Parameters** opens on **Groups**. Choose **New Parameter Group**,
+then use **Add parameter** inside the group. One Undo removes the new parameter
+and its assignment. Use **Default Parameters** for unassigned user parameters.
+The row menu moves numeric and text parameters between groups or removes an
+assignment. Expressions refer to parameters by name across groups.
 
-Click a group heading to collapse or expand it. Right-click the heading to
-rename or delete the group. Deleting a group keeps its parameters and returns
-them to **User Parameters** or **Favorites**. Groups are saved with the design.
-Expressions continue to refer to parameters by name across groups.
+Click a heading to collapse or expand it. Right-click a custom group's heading
+to rename or delete it. Deleting a group returns its members to **Default
+Parameters**. Groups, including empty ones, are saved with the design.
+
+Star a parameter to see it in **Favorites** as well as its group. Both tabs
+edit the same value. Removing the star leaves the parameter in its group.
+**Favorites** also offers **Key parameters · fields and sliders**.
+In **Dimensions**, name a model dimension to show it under **Named dimensions**
+in **Groups**. It keeps its link to the model.
 
 ## Naming a value as you type it
 

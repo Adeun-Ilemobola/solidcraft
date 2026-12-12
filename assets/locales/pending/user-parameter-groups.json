@@ -4,7 +4,12 @@
     "cmd.parameters.group.create": "مجموعة معلمات جديدة",
     "cmd.parameters.group.delete": "حذف مجموعة المعلمات",
     "cmd.parameters.group.rename": "إعادة تسمية مجموعة المعلمات",
+    "parameters.groups.default": "المعلمات الافتراضية",
+    "parameters.groups.dimensions": "الأبعاد المسماة",
+    "parameters.groups.dimensions_hint": "سمِّ البعد ليظهر ضمن المجموعات.",
     "parameters.groups.name": "اسم المجموعة",
+    "parameters.groups.renamed": "تغيّر الاسم من {old} إلى {name}.",
+    "parameters.groups.tab": "المجموعات",
     "parameters.groups.unassign": "إزالة من المجموعة"
   },
   "de": {
@@ -12,7 +17,12 @@
     "cmd.parameters.group.create": "Neue Parametergruppe",
     "cmd.parameters.group.delete": "Parametergruppe löschen",
     "cmd.parameters.group.rename": "Parametergruppe umbenennen",
+    "parameters.groups.default": "Standardparameter",
+    "parameters.groups.dimensions": "Benannte Maße",
+    "parameters.groups.dimensions_hint": "Benennen Sie ein Maß, damit es unter Gruppen erscheint.",
     "parameters.groups.name": "Gruppenname",
+    "parameters.groups.renamed": "{old} in {name} umbenannt.",
+    "parameters.groups.tab": "Gruppen",
     "parameters.groups.unassign": "Aus Gruppe entfernen"
   },
   "en": {
@@ -20,7 +30,12 @@
     "cmd.parameters.group.create": "New Parameter Group",
     "cmd.parameters.group.delete": "Delete Parameter Group",
     "cmd.parameters.group.rename": "Rename Parameter Group",
+    "parameters.groups.default": "Default Parameters",
+    "parameters.groups.dimensions": "Named dimensions",
+    "parameters.groups.dimensions_hint": "Give a dimension a name to show it under Groups.",
     "parameters.groups.name": "Group name",
+    "parameters.groups.renamed": "Renamed {old} to {name}.",
+    "parameters.groups.tab": "Groups",
     "parameters.groups.unassign": "Remove from group"
   },
   "he": {
@@ -28,7 +43,12 @@
     "cmd.parameters.group.create": "קבוצת פרמטרים חדשה",
     "cmd.parameters.group.delete": "מחיקת קבוצת פרמטרים",
     "cmd.parameters.group.rename": "שינוי שם קבוצת פרמטרים",
+    "parameters.groups.default": "פרמטרים כברירת מחדל",
+    "parameters.groups.dimensions": "מידות בעלות שם",
+    "parameters.groups.dimensions_hint": "מתן שם למידה יציג אותה בקבוצות.",
     "parameters.groups.name": "שם הקבוצה",
+    "parameters.groups.renamed": "השם {old} השתנה ל־{name}.",
+    "parameters.groups.tab": "קבוצות",
     "parameters.groups.unassign": "הסרה מהקבוצה"
   },
   "ja": {
@@ -36,7 +56,12 @@
     "cmd.parameters.group.create": "新しいパラメータグループ",
     "cmd.parameters.group.delete": "パラメータグループを削除",
     "cmd.parameters.group.rename": "パラメータグループ名を変更",
+    "parameters.groups.default": "デフォルトのパラメータ",
+    "parameters.groups.dimensions": "名前付き寸法",
+    "parameters.groups.dimensions_hint": "寸法に名前を付けると「グループ」に表示されます。",
     "parameters.groups.name": "グループ名",
+    "parameters.groups.renamed": "{old} の名前を {name} に変更しました。",
+    "parameters.groups.tab": "グループ",
     "parameters.groups.unassign": "グループから削除"
   },
   "ko": {
@@ -44,7 +69,12 @@
     "cmd.parameters.group.create": "새 매개변수 그룹",
     "cmd.parameters.group.delete": "매개변수 그룹 삭제",
     "cmd.parameters.group.rename": "매개변수 그룹 이름 변경",
+    "parameters.groups.default": "기본 매개변수",
+    "parameters.groups.dimensions": "이름이 지정된 치수",
+    "parameters.groups.dimensions_hint": "치수에 이름을 지정하면 그룹에 표시됩니다.",
     "parameters.groups.name": "그룹 이름",
+    "parameters.groups.renamed": "{old}의 이름을 {name}(으)로 변경했습니다.",
+    "parameters.groups.tab": "그룹",
     "parameters.groups.unassign": "그룹에서 제거"
   },
   "vi": {
@@ -52,7 +82,12 @@
     "cmd.parameters.group.create": "Nhóm tham số mới",
     "cmd.parameters.group.delete": "Xóa nhóm tham số",
     "cmd.parameters.group.rename": "Đổi tên nhóm tham số",
+    "parameters.groups.default": "Tham số mặc định",
+    "parameters.groups.dimensions": "Kích thước đã đặt tên",
+    "parameters.groups.dimensions_hint": "Đặt tên cho kích thước để hiển thị trong Nhóm.",
     "parameters.groups.name": "Tên nhóm",
+    "parameters.groups.renamed": "Đã đổi tên {old} thành {name}.",
+    "parameters.groups.tab": "Nhóm",
     "parameters.groups.unassign": "Xóa khỏi nhóm"
   },
   "zh": {
@@ -60,7 +95,12 @@
     "cmd.parameters.group.create": "新建参数组",
     "cmd.parameters.group.delete": "删除参数组",
     "cmd.parameters.group.rename": "重命名参数组",
+    "parameters.groups.default": "默认参数",
+    "parameters.groups.dimensions": "已命名的尺寸",
+    "parameters.groups.dimensions_hint": "为尺寸命名后，即可在“分组”中查看。",
     "parameters.groups.name": "组名称",
+    "parameters.groups.renamed": "已将 {old} 重命名为 {name}。",
+    "parameters.groups.tab": "分组",
     "parameters.groups.unassign": "从组中移除"
   }
 }
