@@ -25,6 +25,8 @@ use crate::ui_kit;
 
 #[path = "params_named.rs"]
 mod redesign;
+#[path = "params_workbench.rs"]
+mod workbench;
 
 /// What Import reads. The picker must list them: on macOS, files of a type no filter names
 /// can't be picked (#3216).
@@ -49,6 +51,7 @@ const UNITS: [&str; expr::UNITS.len() + 2] = {
 #[derive(Default)]
 pub struct ParamsDialog {
     redesign: redesign::State,
+    workbench: workbench::State,
     pub filter: String,
     /// The order by name inside each band (#8563), remembered across openings.
     pub(crate) sort: ui_kit::Sort,
@@ -145,6 +148,11 @@ impl ParamsDialog {
         for salt in &self.grids {
             ui_kit::Grid::forget(ctx, grid_state(self, salt));
         }
+    }
+
+    /// Select the active Generation 3 workbench layout preset (`"concept-a"`, `"concept-b"`).
+    pub fn set_workbench_layout(&mut self, layout: &str) {
+        self.workbench.set_layout_name(layout);
     }
 
     /// What the window's banner says: the last action's message, else why the add row's draft
@@ -589,8 +597,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
     // A width or body height the user dragged the card to replaces that default; each axis stays
     // automatic until the user drags it (review of #13422).
     let (chosen_width, chosen_height) = (SIZE.width(ctx), SIZE.height(ctx));
-    let t = solidcraft_theme::Tokens::get();
-    let default_width = (t.form_card_width * 3.0).max(d.redesign.header_width + t.space_12 * 2.0 + t.space_16);
+    let default_width = workbench::default_width(&d);
     let width = chosen_width.map_or(default_width, |w| w.max(crate::frame::DIALOG_MIN_W));
     let panel = panel.body_height(chosen_height);
     let panel = panel.width(width.min((docked.x - drag_bounds.left()).max(crate::frame::DIALOG_MIN_W)));
@@ -615,12 +622,11 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
             false,
             !all.iter().any(|r| r.error.is_some()),
             |ui| {
-                redesign::toolbar(app, ui, &mut d, &all);
+                workbench::toolbar(app, ui, &mut d, &all);
                 if let Some(error) = d.banner() {
                     ui_kit::text(ui, error, ui_kit::Text::Error("parameters_error"));
                 }
-                let filter = d.filter.to_ascii_lowercase();
-                let visible: Vec<_> = all.iter().filter(|r| r.matches(&filter)).collect();
+                let visible: Vec<_> = all.iter().filter(|r| workbench::matches_row(&d, r)).collect();
                 // One Name-column floor for every table in this dialog so Favorites, User and
                 // Model sections stay lined up when only some lists hold a long name (#8551 review).
                 let name_floor = visible
@@ -630,7 +636,7 @@ pub fn show(app: &mut SolveApp, ctx: &egui::Context) {
                     .min(solidcraft_theme::Tokens::get().form_card_width);
                 let mut sections = sections(&visible, d.sort);
                 redesign::follow_selection(app, &mut d, &mut sections);
-                table(app, ui, &mut d, &sections, name_floor, &all);
+                workbench::body(app, ui, &mut d, &sections, name_floor, &all);
                 redesign::states(app, ui, &mut d, &all, &sections);
                 ui_kit::ComputeStatus { text: None, busy: false, applying: false }
             },
@@ -897,6 +903,7 @@ impl ui_kit::GridSource for ParamGrid<'_> {
             COMMENT => Cow::Borrowed(self.d.comments.get(&r.name).unwrap_or(&r.comment)),
             redesign::MEASURES => Cow::Borrowed(&r.measures),
             redesign::USED => Cow::Owned(r.readers.len().to_string()),
+            workbench::KIND => Cow::Borrowed(workbench::kind_text(r)),
             _ => Cow::Borrowed(""),
         }
     }
@@ -1013,6 +1020,7 @@ impl ui_kit::GridSource for ParamGrid<'_> {
             }
             redesign::MEASURES => Some(ui_kit::text(ui, &r.measures, ui_kit::Text::MonoCell)),
             redesign::USED => Some(redesign::used_by(self.app, ui, self.d, r)),
+            workbench::KIND => Some(workbench::draw_kind(ui, r)),
             ACTIONS => Some(redesign::row_menu(self.app, ui, self.d, r, self.rows)),
             _ => None,
         }
@@ -1081,6 +1089,9 @@ impl ui_kit::GridSource for ParamGrid<'_> {
             COMMENT => crate::scenario::publish_handle(&format!("param:comment:{}", r.name), response.rect.center()),
             _ => {}
         }
+        if response.clicked() || editing {
+            self.d.workbench.inspected = Some(r.name.clone());
+        }
         if matches!(col, NAME | VALUE) && !editing {
             redesign::select_row(ui, self.d, self.rows, row, response);
         }
@@ -1090,6 +1101,11 @@ impl ui_kit::GridSource for ParamGrid<'_> {
         self.row(row).is_some_and(|r| self.d.redesign.selected.contains(&r.name))
     }
     fn row_drawn(&mut self, ui: &egui::Ui, row: usize, response: &egui::Response) {
+        if response.clicked()
+            && let Some(r) = self.row(row)
+        {
+            self.d.workbench.inspected = Some(r.name.clone());
+        }
         redesign::select_row(ui, self.d, self.rows, row, response);
     }
 }
@@ -1175,6 +1191,7 @@ fn visible_bands<'a>(d: &ParamsDialog, sections: &Sections<'a>) -> Vec<NamedBand
     bands
 }
 
+#[allow(dead_code)]
 /// One shared card and header; each band keeps the upstream grid's editing and virtualization.
 fn table(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, sections: &Sections<'_>, name_floor: f32, all: &[Row]) {
     let t = solidcraft_theme::Tokens::get();
@@ -1299,8 +1316,17 @@ fn band_at(
         ui_kit::Grid::edit(ui.ctx(), state, &r.name, index, col, redesign::suggestions(r).into_iter().next().unwrap_or_default());
         *started = true;
     }
+    if let Some((created_salt, created_name)) = &d.workbench.focus_created
+        && created_salt == salt
+        && let Some((index, r)) = rows.iter().enumerate().find(|(_, r)| r.name == *created_name)
+        && let Some(col) = cols.iter().position(|c| *c == NAME)
+    {
+        ui_kit::Grid::edit(ui.ctx(), state, &r.name, index, col, r.name.clone());
+        d.workbench.focus_created = None;
+    }
     let mut grid = ParamGrid { app, d, rows, salt, columns, right, live, cols };
-    let out = ui_kit::Grid::new(salt).state(state).show_in(ui, table, &mut grid, |ui, table, grid| {
+    let density = if grid.d.workbench.compact { ui_kit::TableDensity::Compact } else { ui_kit::TableDensity::Regular };
+    let out = ui_kit::Grid::new(salt).density(density).state(state).show_in(ui, table, &mut grid, |ui, table, grid| {
         if grid.d.adding && grid.d.new_group == group && ui_kit::GridSource::add_row(grid).is_some() {
             let right = grid.right;
             ui.push_id(("parameter_draft", group), |ui| add_row(grid.app, ui, table, grid.d, right));
@@ -1315,6 +1341,11 @@ fn band_at(
             refuse_add(app, d, tr!("parameters.grid_new_needs").to_owned());
         } else {
             d.new_group = group;
+            if !has_draft(d) {
+                let default_name = workbench::next_default_param_name(app, d, group);
+                d.new_name = default_name.rsplit_once('.').map_or(default_name.clone(), |(_, leaf)| leaf.to_owned());
+                d.new_expr = "0".to_owned();
+            }
             d.adding = true;
         }
         d.focus_new = true;

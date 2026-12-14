@@ -38,7 +38,7 @@ fn tr(id: &'static str) -> &'static str {
     solidcraft_ui_text::tr_by_id(id)
 }
 impl View {
-    fn includes(self, row: &Row) -> bool {
+    pub(super) fn includes(self, row: &Row) -> bool {
         match self {
             Self::Favorites => named(row) && row.favorite,
             Self::Groups => named(row),
@@ -82,6 +82,7 @@ pub(super) fn listed(app: &mut SolveApp, d: &mut ParamsDialog) -> Arc<Vec<Row>> 
             d.group_action = None;
             d.clear_add();
             d.redesign.compact = None;
+            d.workbench.reset_document();
         }
         let (mut rows, mut groups) = read_rows(app, true);
         let tree = app.session.doc.user_parameter_groups.tree().unwrap_or_default();
@@ -150,14 +151,23 @@ pub(super) fn column_order(d: &ParamsDialog) -> &'static [usize] {
     if d.redesign.view == View::Dimensions {
         &[STAR, NAME, MEASURES, EXPRESSION, VALUE, ACTIONS]
     } else if d.redesign.narrow {
-        &[STAR, NAME, EXPRESSION, VALUE, ACTIONS]
+        &[STAR, workbench::KIND, NAME, EXPRESSION, VALUE, ACTIONS]
+    } else if d.workbench.wide_table || d.workbench.show_comment {
+        &[STAR, workbench::KIND, NAME, EXPRESSION, VALUE, UNIT, COMMENT, USED, ACTIONS]
     } else {
-        &[STAR, NAME, EXPRESSION, VALUE, UNIT, COMMENT, USED, ACTIONS]
+        &[STAR, workbench::KIND, NAME, EXPRESSION, VALUE, UNIT, USED, ACTIONS]
     }
 }
 
 pub(super) fn columns(name_floor: f32, unit_width: f32, order: &[usize]) -> Vec<ui_kit::GridColumn> {
     let mut all = parameter_columns(name_floor, unit_width);
+    let narrow_expr = !order.contains(&UNIT);
+    if let Some(expr_col) = all.get_mut(EXPRESSION) {
+        *expr_col = expr_col.clone().min_content_width(if narrow_expr { 88.0 } else { 116.0 });
+    }
+    if let Some(val_col) = all.get_mut(VALUE) {
+        *val_col = val_col.clone().min_content_width(if narrow_expr { 52.0 } else { 64.0 });
+    }
     if order.contains(&MEASURES)
         && let Some(actions) = all.get_mut(ACTIONS)
     {
@@ -165,8 +175,9 @@ pub(super) fn columns(name_floor: f32, unit_width: f32, order: &[usize]) -> Vec<
             .icon_only()
             .min_content_width(solidcraft_theme::Tokens::get().form_label_width * 1.5);
     }
-    all.push(ui_kit::GridColumn::new("used_by", tr!("parameters.redesign.used_by"), 0.5, ui_kit::CellKind::Custom));
+    all.push(ui_kit::GridColumn::new("used_by", tr!("parameters.redesign.used_by"), 0.5, ui_kit::CellKind::Custom).min_content_width(68.0));
     all.push(ui_kit::GridColumn::new("measures", tr!("parameters.redesign.measures"), 1.5, ui_kit::CellKind::ReadOnly).flex());
+    all.push(workbench::kind_column());
     order.iter().filter_map(|index| all.get(*index).cloned()).collect()
 }
 
@@ -187,6 +198,7 @@ pub(super) fn project_output(mut out: ui_kit::GridOutput, order: &[usize]) -> ui
     out
 }
 
+#[allow(dead_code)]
 pub(super) fn toolbar(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row]) {
     // Prune against this revision before a header action can rename the selection.
     let view = d.redesign.view;
@@ -246,6 +258,7 @@ pub(super) fn toolbar(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialo
     }
 }
 
+#[allow(dead_code)]
 fn header(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, all: &[Row], counts: &[usize], selected: &mut usize) -> bool {
     let labels = [tr!("Favorites"), tr!("parameters.groups.tab"), tr!("parameters.redesign.dimensions")];
     let pages = ui_kit::PageSwitch::new("parameter_pages", &labels).counts(counts).targets(&[
@@ -492,6 +505,9 @@ pub(super) fn renamed(app: &SolveApp, d: &mut ParamsDialog, old: &str, new: &str
     }
     d.redesign.selected.remove(old);
     d.redesign.selected.insert(new.to_owned());
+    if d.workbench.inspected.as_deref() == Some(old) {
+        d.workbench.inspected = Some(new.to_owned());
+    }
     d.redesign.naming = None;
     if d.redesign.view == View::Dimensions {
         d.redesign.view = View::Groups;
@@ -881,14 +897,19 @@ pub(super) struct GroupNameDraft {
     focus: bool,
 }
 
+pub(super) fn new_group_draft(parent: Option<u64>, namespace: bool) -> GroupNameDraft {
+    GroupNameDraft { id: None, parent, namespace, name: String::new(), focus: true }
+}
+
 pub(super) fn edit_group_name(ctx: &egui::Context, d: &mut ParamsDialog) {
     let Some(draft) = d.group_name.as_mut() else { return };
     let group = draft.id;
     let title = if group.is_some() { tr!("cmd.parameters.group.rename") } else { tr!("cmd.parameters.group.create") };
     let submit = if group.is_some() { tr!("ui.save") } else { tr!("ui.create") };
     let id = egui::Id::unique("sc_user_parameter_group_name");
+    let icon = if group.is_some() { "rename" } else { "folder" };
     let (closed, action) =
-        ui_kit::Confirm::new(id, "rename", title).actions(submit, tr!("ui.cancel"), None).show(ctx, !draft.name.trim().is_empty(), |ui| {
+        ui_kit::Confirm::new(id, icon, title).actions(submit, tr!("ui.cancel"), None).show(ctx, !draft.name.trim().is_empty(), |ui| {
             let response = ui_kit::cell_editor(ui, id.with("name"), &mut draft.name, tr!("parameters.groups.name"), false);
             if std::mem::take(&mut draft.focus) {
                 response.request_focus();
@@ -992,7 +1013,7 @@ pub(super) fn select_row(ui: &egui::Ui, d: &mut ParamsDialog, rows: &[&Row], row
 fn selection_order(d: &ParamsDialog) -> Vec<String> {
     let Some((_, all)) = &d.listed else { return Vec::new() };
     let filter = d.filter.to_ascii_lowercase();
-    let visible: Vec<_> = all.iter().filter(|r| r.matches(&filter)).collect();
+    let visible: Vec<_> = all.iter().filter(|r| workbench::matches_row(d, r)).collect();
     let mut sections = sections(&visible, d.sort);
     if d.redesign.view == View::Favorites {
         if !d.bands.get("fav").copied().unwrap_or(true) {
@@ -1063,7 +1084,7 @@ pub(super) fn bulk(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, 
     }
 }
 
-fn name_prefix(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, selected: &[&Row]) {
+pub(super) fn name_prefix(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog, selected: &[&Row]) {
     let id = ui.make_persistent_id("name_prefix");
     let field = ui_kit::cell_editor(ui, id, &mut d.redesign.prefix, tr!("parameters.redesign.prefix"), false);
     crate::scenario::publish_target("params:name_prefix", field.rect);
@@ -1108,7 +1129,8 @@ pub(super) fn states(app: &mut SolveApp, ui: &mut egui::Ui, d: &mut ParamsDialog
         View::Dimensions => !sections.groups.is_empty(),
     };
     if !visible {
-        let key = match (d.redesign.view, d.filter.is_empty()) {
+        let unfiltered = d.filter.is_empty() && d.workbench.chip == workbench::FilterChip::All && d.workbench.scope == workbench::Scope::All;
+        let key = match (d.redesign.view, unfiltered) {
             (View::Favorites, true) => "parameters.redesign.empty_key",
             (View::Groups, true) => "parameters.redesign.empty_named",
             (View::Dimensions, true) => "parameters.redesign.empty_dimensions",
